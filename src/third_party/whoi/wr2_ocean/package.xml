@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+    <name>wr2_ocean</name>
+    <version>0.0.0</version>
+    <description>The ocean the wr2 sim physics asks: waves, currents, wind, and the forces they put on a hull. No ROS or gazebo at runtime; builds with ament_cmake, gz-math and yaml-cpp.</description>
+    <maintainer email="nmcguire@whoi.edu">Nathan McGuire</maintainer>
+    <license>TODO: License declaration</license>
+
+    <buildtool_depend>ament_cmake</buildtool_depend>
+
+    <!-- gz-math is a vendor package from jazzy on, and comes from the OSRF apt repo on humble -->
+    <depend condition="$ROS_DISTRO != humble">gz_math_vendor</depend>
+    <depend condition="$ROS_DISTRO == humble">gz-math7</depend>
+    <depend>yaml-cpp</depend>
+
+    <export>
+        <build_type>ament_cmake</build_type>
+    </export>
+</package>

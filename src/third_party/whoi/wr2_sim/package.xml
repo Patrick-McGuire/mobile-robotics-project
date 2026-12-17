@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>wr2_sim</name>
+  <version>0.0.0</version>
+  <description>WHOI wr2 ocean physics plugins for Gazebo (trimmed to what the BlueBoat marsh sim uses)</description>
+  <maintainer email="trevor.rocks@whoi.edu">trocks</maintainer>
+  <license>TODO</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>wr2_ocean</depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>gps_msgs</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

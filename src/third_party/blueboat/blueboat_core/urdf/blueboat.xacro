@@ -1,0 +1,47 @@
+<?xml version="1.0"?>
+
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="blueboat">
+    <!-- Include macro files -->
+    <xacro:include filename="$(find blueboat_core)/urdf/misc.xacro"/>
+    <xacro:include filename="$(find blueboat_core)/urdf/basic_materials.xacro"/>
+
+    <!-- Define our namespace property -->
+    <xacro:arg name="namespace" default="blueboat"/>
+    <xacro:property name="namespace" value="$(arg namespace)"/>
+
+    <!-- Create the  base link-->
+    <link name="${namespace}/base_link">
+        <!-- visual mesh -->
+        <visual>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <geometry>
+                <mesh filename="package://blueboat_core/meshes/hull_black.stl" scale="1 1 1"/>
+            </geometry>
+            <material name="${namespace}/base_link_material">
+                <color rgba="${black_color}"/>
+            </material>
+        </visual>
+    </link>
+
+    <gazebo reference="${namespace}/base_link">
+        <material>Gazebo/Black</material>
+    </gazebo>
+
+    <!-- Still the only way I've found to have multiple different colors -->
+    <!-- Yea, I know it's ugly -->
+    <xacro:fixed_frame_with_mesh
+            parent_link="${namespace}/base_link"
+            child_link="${namespace}/base_link_blue"
+            rpy="0 0 0"
+            xyz="0 0 0"
+            mesh_file="package://blueboat_core/meshes/hull_blue.stl"
+            rviz_color="${blue_color}"
+            gazebo_material="Gazebo/Blue"
+    />
+
+    <!-- IMU link -->
+    <xacro:fixed_frame parent_link="${namespace}/base_link" child_link="${namespace}/navigator_imu" rpy="3.14159 0 0" xyz="0.1 -0.3 -0.05"/>
+
+    <!-- GPS -->
+    <xacro:fixed_frame parent_link="${namespace}/base_link" child_link="${namespace}/gps" rpy="0 0 0" xyz="0 -0.3 0"/>
+</robot>

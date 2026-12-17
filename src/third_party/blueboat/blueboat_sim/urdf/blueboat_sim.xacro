@@ -1,0 +1,192 @@
+<?xml version="1.0"?>
+
+<!-- The BlueBoat for Gazebo: the visual model (blueboat.xacro) plus mass, hull, hydrodynamics, motors and sensors for
+     the wr2 ocean physics (physics:=wr2, the default). physics:=legacy gives the stock gz plugins on the collision
+     boxes, untested. Spawn with marsh_bringup's spawn.py (it puts the added mass where the physics reads it).
+     Checks: wr2_sim/test/physics_checks/blueboat_checks.py
+
+     Where the numbers come from (research notes 2026-09-27; nobody has published an identified BlueBoat model):
+       measured: Blue Robotics spec sheet (14.5 kg dry + 2 x 1.152 kg batteries, 160 mm freeboard with 2 batteries,
+                 3 m/s max, 8.2 kgf total static thrust) and the hull shape (meshes/sim, from blueboat_core's
+                 hull_blue.stl, see scripts/make_sim_hull.py; floats with 169 mm freeboard at 16.8 kg)
+       derived:  surge drag from 3 m/s at 80 N (and 1 m/s at the 16% cruise throttle of Blue Robotics' ArduRover
+                 params, ~7-9 N); heave/roll/pitch damping from damping ratios 0.3/0.2/0.4 on this hull's hydrostatics
+                 (the rule Fossen's Otter model uses); horizontal added mass from the Otter's rules (0.1/1.5 m, 1.7 Izz);
+                 hull lift (sway/yaw) from Clarke's 1982 maneuvering derivatives for each pontoon
+       borrowed: inertia (box estimate) and sway/yaw damping from HonuRobotics/bluerobotics_models (hand tuned; yaw to
+                 the ArduRover steering feed-forward)
+       assumed:  CG over the center of buoyancy (level trim, as ballasted), 11 cm below the deck -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="blueboat_sim">
+    <xacro:include filename="$(find blueboat_core)/urdf/blueboat.xacro"/>
+    <xacro:include filename="$(find wr2_sim)/description/sim_macros.xacro"/>
+
+    <!-- base_link is at the top of the pontoons, x forward, z up -->
+    <xacro:arg name="mass" default="16.8"/>  <!-- kg, with 2 batteries; up to 29.5 with full payload -->
+    <xacro:property name="mass" value="$(arg mass)"/>
+    <xacro:property name="cg" value="${dict(x=-0.064, y=0.0, z=-0.11)}"/>
+    <!-- Box estimate for the 1.2 x 0.93 x 0.46 m boat at 16.8 kg (Honu), about the CG -->
+    <xacro:property name="inertia" value="${dict(xx=1.51, yy=2.31, zz=3.23)}"/>
+
+    <link name="${namespace}/base_link_inertia">
+        <inertial>
+            <origin xyz="${cg['x']} ${cg['y']} ${cg['z']}" rpy="0 0 0"/>
+            <mass value="${mass}"/>
+            <inertia ixx="${inertia['xx']}" ixy="0" ixz="0" iyy="${inertia['yy']}" iyz="0" izz="${inertia['zz']}"/>
+        </inertial>
+        <!-- Contact with the seabed and docks. Legacy physics also gets its buoyancy from these (world Buoyancy
+             system): boxes with the pontoons' volume, 32.8 L each -->
+        <collision name="pontoon_port">
+            <origin xyz="0.0 0.367 -0.0875" rpy="0 0 0"/>
+            <geometry><box size="1.1 0.17 0.175"/></geometry>
+        </collision>
+        <collision name="pontoon_stbd">
+            <origin xyz="0.0 -0.367 -0.0875" rpy="0 0 0"/>
+            <geometry><box size="1.1 0.17 0.175"/></geometry>
+        </collision>
+    </link>
+    <joint name="${namespace}/base_link_inertia_joint" type="fixed">
+        <parent link="${namespace}/base_link"/>
+        <child link="${namespace}/base_link_inertia"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+    </joint>
+
+    <xacro:property name="clarke_scale" value="${1/3}"/>  <!-- fitted to the turn rate, see the hull lift below -->
+
+    <!-- Hull. The pontoons are closed meshes made from the visual one; the deck tray between them is a box. Damping
+         and added mass about base_link. reference_wet_fraction: the hull's wet fraction floating at rest (measured in
+         sim at 16.8 kg), so the coefficients hold at the normal draft -->
+    <xacro:hydrodynamics link_name="${namespace}/base_link" reference_wet_fraction="0.26">
+        <coefficients>
+            <!-- Added mass in the horizontal plane only (Otter rules: 0.1 m, 1.5 m, 1.7 Izz), carried by the physics
+                 (fluid_added_mass below): sway added mass is 1.5x the boat's mass, too big to apply explicitly.
+                 Heave/roll/pitch added mass is left out: the physics couples it into surge like a deep body (Munk
+                 moment) and the hull model has no lift to balance that, so it pitched bow up and flipped at 2.4 m/s.
+                 Without it the heave period is ~0.55 s instead of the ~0.8 s the Otter rule would give -->
+            <xacro:if value="${wr2_physics}">
+            <added_mass_in_physics>true</added_mass_in_physics>
+            <!-- surface vessel: damping on the heading-frame velocity (see vehicle_hydrodynamics.cc) -->
+            <damping_frame>heading</damping_frame>
+            <!-- the drag acts on the wetted hull, below the CG (at the deck-level origin it pitched the bow up) -->
+            <damping_point>wet_centroid</damping_point>
+            <xDotU>${-0.1 * mass}</xDotU>
+            <yDotV>${-1.5 * mass}</yDotV>
+            <nDotR>${-1.7 * inertia['zz']}</nDotR>
+            </xacro:if>  <!-- legacy (gz Hydrodynamics) would apply it explicitly, which is unstable at this size -->
+            <xU>-1.0</xU>            <!-- a little linear drag so it doesn't coast forever at low speed -->
+            <xUabsU>-8.9</xUabsU>    <!-- 80 N at 3 m/s -->
+            <yV>-40</yV>
+            <yVabsV>-90</yVabsV>
+            <zW>-115</zW>            <!-- heave damping ratio 0.3 (no heave added mass) -->
+            <kP>-7.8</kP>            <!-- roll 0.2 -->
+            <mQ>-14</mQ>             <!-- pitch 0.4 -->
+            <nR>-18</nR>
+            <!-- Hull lift in the horizontal plane, what keeps it going straight: Clarke (1982) linear maneuvering
+                 derivatives per pontoon (L 1.1 m, draft 0.21 m, beam 0.175 m), both summed: Y_uv -144, N_uv -141,
+                 Y_ur 32, N_ur -31 (a monohull ship regression), scaled by clarke_scale. At full value the boat turned
+                 at 12 deg/s at full differential thrust (78 m radius on the gentle turn); at 1/3 it's ~40 deg/s,
+                 near the 45 deg/s ACRO_TURN_RATE Blue Robotics ships in its ArduRover params.
+                 They're fitted to the total hull force, so they already hold the added mass' Munk and Coriolis
+                 terms, which the physics also applies from the fluid_added_mass below: those shares are taken out
+                 here so they count once (counted twice, the Munk moment held the boat beam-on to the wind while it
+                 drifted stern first, against the mission's 0.2 yaw power limit).
+                   Y from v u: pure damping (opposes sideslip whichever way it moves), so on |u| (yVabsU): on u it
+                     pushed the boat sideways when it backed up
+                   N from v u: none here. The only destabilizing moment is the added mass' Munk moment the physics
+                     applies (-(Yvdot - Xudot) u v = -23.5 u v, half of Clarke's scaled -47): with Clarke's on top, the
+                     leeway in a 6 m/s crosswind at 1.5 m/s (~0.08 m/s) made ~5 N m, all the yaw the mission's 0.2
+                     power limit has, and it couldn't hold heading crosswind; the real boat holds it fine
+                   Y from r u: odd in u; less the physics' Xudot u r
+                   N from r u: yaw damping from the lift, on |u| (nRabsU) like Y from v u -->
+            <yVabsU>${-144 * clarke_scale}</yVabsU>
+            <yRU>${32 * clarke_scale + 0.1 * mass}</yRU>
+            <nRabsU>${-31 * clarke_scale}</nRabsU>
+        </coefficients>
+        <hull>
+            <mesh><uri>model://blueboat_sim/meshes/sim/pontoon_port.stl</uri></mesh>
+            <mesh><uri>model://blueboat_sim/meshes/sim/pontoon_stbd.stl</uri></mesh>
+            <box><size>0.64 0.556 0.062</size><pose>0 0 -0.016 0 0 0</pose></box>
+        </hull>
+    </xacro:hydrodynamics>
+
+    <xacro:if value="${wr2_physics}">
+        <xacro:fluid_added_mass link_name="${namespace}/base_link"
+                xx="${0.1 * mass}" yy="${1.5 * mass}" zz="0"
+                pp="0" qq="0" rr="${1.7 * inertia['zz']}"/>
+    </xacro:if>
+
+    <!-- Motors: M200s with 112 mm weedless props under the aft end of each pontoon, ~11 cm below the waterline. They
+         aren't in the visual meshes (the low black parts at z -0.14 are their brackets). The joint sits at the prop hub
+         on its spin axis, found by matching the prop mesh in Blue Robotics' BlueBoat assembly (BR-101447 RevA):
+         (-0.523, +-0.294, -0.271), axis +x within 0.2 deg. The thrust acts there, along the axis.
+         Force command in N on /model/<namespace>/joint/<namespace>/thruster_{port,stbd}_joint/cmd_thrust, limited to
+         the spec's 8.2 kgf total forward, reverse about half of that (Blue Robotics' charts) -->
+    <xacro:macro name="m200" params="side y">
+        <link name="${namespace}/thruster_${side}">
+            <!-- Blue Robotics' weedless prop (BR-101303, meshes/prop): mm, spins about its +Y,
+                 its axis at (54.92, y, 21.39) mm and mid hub at y 34 mm, which this puts on the link origin -->
+            <visual>
+                <origin xyz="-0.034 -0.05492 0.02139" rpy="3.141593 0 1.570796"/>
+                <geometry>
+                    <mesh filename="package://blueboat_sim/meshes/prop/weedless_prop_${side}.stl" scale="0.001 0.001 0.001"/>
+                </geometry>
+                <material name="${namespace}/prop_material">
+                    <color rgba="0.1 0.1 0.1 1"/>
+                </material>
+            </visual>
+            <inertial>
+                <mass value="0.001"/>
+                <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
+            </inertial>
+        </link>
+        <joint name="${namespace}/thruster_${side}_joint" type="continuous">
+            <parent link="${namespace}/base_link"/>
+            <child link="${namespace}/thruster_${side}"/>
+            <origin xyz="-0.523 ${y} -0.271" rpy="0 0 0"/>
+            <axis xyz="1 0 0"/>
+        </joint>
+        <gazebo>
+            <plugin filename="${'wr2_ocean_physics' if wr2_physics else 'gz-sim-thruster-system'}"
+                    name="${'wr2_ocean_physics::Thruster' if wr2_physics else 'gz::sim::systems::Thruster'}">
+                <joint_name>${namespace}/thruster_${side}_joint</joint_name>
+                <fluid_density>1000</fluid_density>
+                <propeller_diameter>0.112</propeller_diameter>
+                <thrust_coefficient>0.02</thrust_coefficient>
+                <max_thrust_cmd>40.2</max_thrust_cmd>
+                <min_thrust_cmd>-20.1</min_thrust_cmd>
+            </plugin>
+        </gazebo>
+    </xacro:macro>
+    <xacro:m200 side="port" y="0.294"/>
+    <xacro:m200 side="stbd" y="-0.294"/>
+
+    <gazebo>
+        <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
+            <topic>/model/${namespace}/joint_states</topic>
+            <update_rate>50</update_rate>
+        </plugin>
+        <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
+            <robot_base_frame>${namespace}/base_link</robot_base_frame>
+            <odom_publish_frequency>50</odom_publish_frequency>
+            <dimensions>3</dimensions>
+        </plugin>
+    </gazebo>
+
+    <!-- Sensors -->
+    <xacro:imu_sensor
+            link_name="${namespace}/navigator_imu"
+            joint_name="${namespace}/navigator_imu_joint"
+            sensor_name="imu_sensor"
+            gz_topic="${namespace}/imu"
+            rate="100"
+            orientation_reference="ENU"
+    />  <!-- world-referenced like the real IMU filter: the Navigator is mounted upside down -->
+    <!-- Straight to the stack's GPS topic, only while the antenna is out of the water (wr2 Gps plugin) -->
+    <xacro:gps_sensor
+            link_name="${namespace}/gps"
+            joint_name="${namespace}/gps_joint"
+            sensor_name="navsat_sensor"
+            gz_topic="${namespace}/gps_fix"
+            ros_topic="/${namespace}/sensors/gps_fix"
+            rate="5"
+    />
+</robot>

@@ -1,0 +1,10 @@
+/build/
+/install/
+/log/
+/generated/
+/agent_work/
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+*.log

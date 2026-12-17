@@ -1,0 +1,140 @@
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" xmlns:gz="https://gazebosim.org/api/sensors/8/classgz_1_1sensors_1_1DopplerVelocityLog.html">
+    <!-- Macros to automate a bunch of sim stuff -->
+
+    <!-- Which physics the vehicle is built for:                                                                          -->
+    <!--   wr2:    the wr2 ocean physics (libwr2_ocean_physics): hull pressure buoyancy in waves, wind, one shared current,  -->
+    <!--           fins/thrusters that stop working out of the water, wave-aware depth sensor and GPS. Needs a world with    -->
+    <!--           the wr2_ocean_physics::Ocean system and without the gz Buoyancy system (worlds/*.world)                   -->
+    <!--   legacy: the stock gz LiftDrag/Thruster/Hydrodynamics + world Buoyancy on the collision box (worlds/*_legacy.world),-->
+    <!--           with navsatfix_fix_node and depth_fix_node doing the GPS and depth in ROS                                  -->
+    <xacro:arg name="physics" default="wr2"/>
+    <xacro:property name="wr2_physics" value="${'$(arg physics)' == 'wr2'}"/>
+
+
+    <!-- The sim's water (kg/m^3), as the world's sea.yaml sets it (water: density): seawater. Vehicles size their
+         hulls or ballast with it so they float the way they're meant to -->
+    <xacro:property name="sim_water_density" value="1025.0"/>
+
+    <!-- Hull hydrodynamics. The coefficients block holds gz Hydrodynamics' elements (xUabsU, mDotQ, ...), used as-is by both -->
+    <!-- legacy: gz Hydrodynamics with those coefficients; buoyancy comes from the world Buoyancy system and the collisions -->
+    <!-- wr2:    wr2_ocean_physics::VehicleHydrodynamics with the same coefficients, plus buoyancy, wave and wind forces from -->
+    <!--         the hull block (<cylinder>, <box> and <mesh> shapes in the link frame, see vehicle_hydrodynamics.cc) -->
+    <!--         reference_wet_fraction: 1 for vehicles whose coefficients are for them submerged, the floating wet fraction -->
+    <!--         for surface vessels (see vehicle_hydrodynamics.cc) -->
+    <xacro:macro name="hydrodynamics" params="link_name **coefficients **hull wind_drag_coefficient:=1.0 reference_wet_fraction:=1.0">
+        <gazebo>
+            <xacro:if value="${wr2_physics}">
+                <plugin filename="wr2_ocean_physics" name="wr2_ocean_physics::VehicleHydrodynamics">
+                    <link_name>${link_name}</link_name>
+                    <hull>
+                        <xacro:insert_block name="hull"/>
+                    </hull>
+                    <wind_drag_coefficient>${wind_drag_coefficient}</wind_drag_coefficient>
+                    <reference_wet_fraction>${reference_wet_fraction}</reference_wet_fraction>
+                    <xacro:insert_block name="coefficients"/>
+                </plugin>
+            </xacro:if>
+            <xacro:unless value="${wr2_physics}">
+                <plugin filename="gz-sim-hydrodynamics-system" name="gz::sim::systems::Hydrodynamics">
+                    <link_name>${link_name}</link_name>
+                    <xacro:insert_block name="coefficients"/>
+                </plugin>
+            </xacro:unless>
+        </gazebo>
+    </xacro:macro>
+
+    <!-- Added mass the physics engine carries (SDF <fluid_added_mass>, about the link origin, kg and kg m^2, positive):
+         solved implicitly, so stable at any size, unlike the explicit *Dot* coefficients. Pair it with
+         <added_mass_in_physics>true</added_mass_in_physics> and the same values as negative *Dot* coefficients in the
+         hydrodynamics block (the plugin only looks for added mass in the physics when it has *Dot* coefficients).
+         WORKAROUND, needs marsh_bringup's spawn.py: SDF reads fluid added mass only inside the
+         link's <inertial>, and URDF has no way to put it there. This macro can only emit a <gazebo reference> block,
+         which the URDF -> SDF converter copies onto the <link> itself, where the physics silently ignores it;
+         spawn.py moves it into the inertial at spawn. Spawned any other way, the model has no added mass.
+         The off-diagonal terms (xy ... qr, the upper triangle, SDF's names) are optional; only the nonzero ones are
+         written. A body whose added mass is centred away from the link origin needs them (e.g. zq and yr for an AUV
+         whose origin is at its tail) -->
+    <xacro:macro name="fluid_added_mass" params="link_name xx yy zz pp qq rr xy:=0 xz:=0 xp:=0 xq:=0 xr:=0 yz:=0 yp:=0 yq:=0 yr:=0 zp:=0 zq:=0 zr:=0 pq:=0 pr:=0 qr:=0">
+        <xacro:property name="off_diagonal" value="${[(n, v) for n, v in (('xy', xy), ('xz', xz), ('xp', xp), ('xq', xq), ('xr', xr), ('yz', yz), ('yp', yp), ('yq', yq), ('yr', yr), ('zp', zp), ('zq', zq), ('zr', zr), ('pq', pq), ('pr', pr), ('qr', qr)) if float(v) != 0]}"/>
+        <gazebo reference="${link_name}">
+            <fluid_added_mass>
+                <xx>${xx}</xx><yy>${yy}</yy><zz>${zz}</zz><pp>${pp}</pp><qq>${qq}</qq><rr>${rr}</rr>
+                <xacro:fluid_added_mass_terms terms="${off_diagonal}"/>
+            </fluid_added_mass>
+        </gazebo>
+    </xacro:macro>
+
+    <!-- fluid_added_mass's off-diagonal terms, one element each: terms is a list of (name, value) -->
+    <xacro:macro name="fluid_added_mass_terms" params="terms">
+        <xacro:if value="${terms}">
+            <xacro:element xacro:name="${terms[0][0]}">${terms[0][1]}</xacro:element>
+            <xacro:fluid_added_mass_terms terms="${terms[1:]}"/>
+        </xacro:if>
+    </xacro:macro>
+
+    <!-- Some sensors.  These all have a block to prevent gazebo from combining the link the other static ones -->
+    <!-- IMU -->
+    <!-- orientation_reference: '' (gz's default: orientation relative to the sensor's pose at startup) or ENU, NED, NWU
+         to report it against the world like a real AHRS/IMU filter. Use ENU for a sensor mounted rotated (e.g. the
+         BlueBoat's upside down Navigator): with the default, an upside down sensor reads level and the EKF, applying
+         the mounting rotation from TF, thinks the vehicle is upside down -->
+    <xacro:macro name="imu_sensor" params="link_name joint_name sensor_name gz_topic rate orientation_reference:=''">
+        <gazebo reference="${link_name}">
+            <sensor name="${sensor_name}" type="imu">
+                <always_on>1</always_on>
+                <update_rate>${rate}</update_rate>
+                <visualize>false</visualize>
+                <topic>${gz_topic}</topic>
+                <xacro:if value="${orientation_reference != ''}">
+                    <imu>
+                        <orientation_reference_frame>
+                            <localization>${orientation_reference}</localization>
+                        </orientation_reference_frame>
+                    </imu>
+                </xacro:if>
+                <!-- This makes a warning for now, but it seems like there's a fix eventually https://github.com/gazebosim/gz-sensors/issues/306 -->
+                <gz_frame_id>${link_name}</gz_frame_id>
+            </sensor>
+        </gazebo>
+
+        <gazebo reference="${joint_name}">
+            <preserveFixedJoint>true</preserveFixedJoint>
+        </gazebo>
+    </xacro:macro>
+
+    <!-- GPS -->
+    <!-- With wr2 physics and a ros_topic, wr2_ocean_physics::Gps publishes the fix to ROS (NavSatFix on ros_topic, GPSFix -->
+    <!-- on ros_topic_ext) only while the antenna is out of the water: the fix drops as soon as a wave covers it and comes -->
+    <!-- back regain_delay s after it clears. That replaces navsatfix_fix_node. gated:=false publishes all the time -->
+    <xacro:macro name="gps_sensor" params="link_name joint_name sensor_name gz_topic rate ros_topic:='' ros_topic_ext:='' gated:=true regain_delay:=0.1">
+        <gazebo reference="${link_name}">
+            <sensor name="${sensor_name}" type="navsat">
+                <always_on>1</always_on>
+                <update_rate>${rate}</update_rate>
+                <topic>${gz_topic}</topic>
+                <gz_frame_id>${link_name}</gz_frame_id>
+            </sensor>
+        </gazebo>
+
+        <xacro:if value="${wr2_physics and ros_topic != ''}">
+            <gazebo>
+                <plugin filename="wr2_ocean_physics" name="wr2_ocean_physics::Gps">
+                    <link_name>${link_name}</link_name>
+                    <gz_topic>${gz_topic}</gz_topic>
+                    <ros_topic>${ros_topic}</ros_topic>
+                    <ros_topic_ext>${ros_topic_ext}</ros_topic_ext>
+                    <frame_id>${link_name}</frame_id>
+                    <gated>${str(gated).lower()}</gated>
+                    <regain_delay>${regain_delay}</regain_delay>
+                    <node_name>${sensor_name}_gps</node_name>
+                </plugin>
+            </gazebo>
+        </xacro:if>
+
+        <gazebo reference="${joint_name}">
+            <preserveFixedJoint>true</preserveFixedJoint>
+        </gazebo>
+    </xacro:macro>
+
+
+</robot>
